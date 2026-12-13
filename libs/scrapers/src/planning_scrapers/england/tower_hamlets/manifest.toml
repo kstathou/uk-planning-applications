@@ -4,6 +4,7 @@ country = "england"
 provider = "idox"
 base_url = "https://development.towerhamlets.gov.uk/online-applications/"
 enabled = true
+delay = 1
 native_version = 1
 normaliser_version = 1
 
