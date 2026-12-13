@@ -1,0 +1,14 @@
+id = "camden"
+name = "Camden"
+country = "england"
+provider = "socrata"
+base_url = "https://opendata.camden.gov.uk/resource/2eiu-s2cw.json"
+enabled = false
+native_version = 1
+normaliser_version = 1
+
+[capabilities]
+comment_counts = false
+public_comment_text = false
+consultations = false
+related_cases = false

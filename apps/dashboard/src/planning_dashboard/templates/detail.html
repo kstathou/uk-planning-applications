@@ -1,0 +1,29 @@
+{% extends "base.html" %}
+{% macro value_block(value) %}
+{% if value is mapping %}
+<dl>{% for key,item in value.items() %}<dt>{{ key|label }}</dt><dd>{{ value_block(item) }}</dd>{% endfor %}</dl>
+{% elif value is sequence and value is not string %}
+{% for item in value %}<div class="entry">{{ value_block(item) }}</div>{% else %}None{% endfor %}
+{% else %}{{ value|display }}{% endif %}
+{% endmacro %}
+{% block body %}
+<a href="/applications">← Applications</a>
+<div class="line"><h1>{{ row.reference }}</h1>
+{% if row.source_url|safe_url %}<a href="{{ row.source_url }}" rel="noreferrer">Council register ↗</a>{% endif %}</div>
+<h2>{{ row.address }}</h2>
+<p>{{ row.proposal }}</p>
+<section><h2>Change history</h2>
+{% for record in history %}<details {{ 'open' if loop.first }}><summary>Version {{ record.version }} · {{ record.observed_at }}</summary>
+{% if loop.last %}<p>First observed</p>{% else %}
+{% for name,pair in ((record.changes_json or '{}')|decode).items() %}
+<b>{{ name|label }}</b><div class="pair"><pre>{{ pair[0]|display }}</pre><pre>{{ pair[1]|display }}</pre></div>
+{% else %}<p>No change to shared fields</p>{% endfor %}{% endif %}
+</details>{% endfor %}</section>
+<section><h2>{{ 'Compare versions' if history|length>1 else 'Application details' }}</h2>
+{% if history|length>1 %}<form class="actions">
+{% for name,choice in [('old',old),('new',new)] %}<label>{{ 'From' if name=='old' else 'To' }}
+<select name="{{ name }}">{% for number in versions %}<option value="{{ number }}" {% if number==choice %}selected{% endif %}>Version {{ number }}</option>{% endfor %}</select></label>{% endfor %}<button>Compare</button></form>{% endif %}
+{% for field in fields %}{% set left=versions[old].get(field) %}{% set right=versions[new].get(field) %}
+<div class="field"><b>{{ field|label }}</b>{% if left!=right %}<div class="pair"><div>{{ value_block(left) }}</div><div>{{ value_block(right) }}</div></div>{% else %}<div>{{ value_block(right) }}</div>{% endif %}</div>
+{% endfor %}</section>
+{% endblock %}

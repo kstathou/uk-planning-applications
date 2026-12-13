@@ -1,0 +1,9 @@
+decision	reason	verification
+Fresh branch from 9eb218d	Preserve main and replace pilot in one change	git diff main...HEAD --stat
+Shared provider and per-source schemas	Separate portal mechanics from council data	tests/test_platform.py test_sources
+Separate native and canonical transactions	Keep recoverable observations when mappings fail	tests/test_platform.py test_failed_normalisation
+Latest-state comparison	Preserve changes that revert	tests/test_platform.py test_history_replay_and_dashboard
+Guard discovery reconciliation	Never close cases on partial lists	tests/test_platform.py test_failure_and_reconciliation
+Read-only views	Keep the UI independent of scrapers	tests/test_platform.py test_history_replay_and_dashboard
+Tower Hamlets current-list POST and div.comment	Live public pages inspected in browser	Full HTTP crawl pending network access
+Local web server	Socket binding blocked here	In-process route tests only

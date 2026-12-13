@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="en-GB">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{ pages[path] }} · UK Planning</title>
+<link rel="stylesheet" href="/static/site.css">
+<header><div class="wrap">
+<a class="brand" href="/"><svg width="32" height="32" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M2 12 16 4l14 8-14 8zM2 17l14 8 14-8M2 22l14 8 14-8"/></svg>UK Planning</a>
+<nav>{% for href,title in pages.items() %}<a href="{{ href }}" {% if href==path %}aria-current="page"{% endif %}>{{ title }}</a>{% endfor %}</nav>
+</div></header>
+<main class="wrap">{% block body %}{% endblock %}</main>
+</html>
