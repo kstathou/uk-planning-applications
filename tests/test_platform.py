@@ -41,7 +41,7 @@ class Portal:
         else:
             key = q["keyVal"][0]
             tab = q["activeTab"][0]
-            body = f'<a href="applicationDetails.do?keyVal={key}">Details</a> Comments ({self.count}) Related Cases (1)'
+            body = f'<a href="applicationDetails.do?keyVal={key}">Details</a> Comments ({self.count}) Related Cases (2)'
             tables = {
                 "summary": {
                     "Reference": "PA/" + key[-1],
@@ -80,6 +80,7 @@ class Portal:
                 elif self.incomplete:
                     body = "Server Problem"
             elif tab == "relatedCases":
+                body += '<li><a href="propertyDetails.do?keyVal=PROPLPI_42">Property</a></li>'
                 body += '<li><a href="applicationDetails.do?keyVal=X">Another case</a> Ref. No: PA/X | Status: Decided</li>'
             else:
                 raise AssertionError(tab)
@@ -108,6 +109,7 @@ def test_history_replay_and_dashboard(store, tmp_path):
     assert size(store, "native_versions") == 2
     assert size(store, "ops_checks") == 4
     assert size(store, "canonical_consultations") == 4
+    assert size(store, "canonical_related_cases") == 4
     assert (
         "Custom field"
         in store.execute("SELECT payload_json FROM native_versions").fetchone()[0]

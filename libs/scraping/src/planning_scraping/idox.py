@@ -322,15 +322,15 @@ class Idox:
         expected = count(tab, "Related Cases")
         if expected:
             page = await get("relatedCases")
-            for li in page.select("li"):
+            for li in page.select("#relatedItems li") or page.select("li"):
                 a = li.select_one('a[href*="keyVal="]')
-                if not a or li.find("li") or "Ref. No:" not in text(li):
+                if not a or li.find("li") or param(a["href"], "keyVal") == key:
                     continue
                 related.append(
                     dict(
                         external_id=param(a["href"], "keyVal"),
                         description=text(a),
-                        metadata=text(li).split("Ref. No:", 1)[1].strip(),
+                        metadata=text(li).partition("Ref. No:")[2].strip(),
                     )
                 )
             if len(related) != expected:
