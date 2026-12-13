@@ -49,7 +49,7 @@ Tower Hamlets publishes online submission counts separately from consultee activ
 | `dashboard --port 8001` | Read canonical views on localhost |
 | `--db data/other.sqlite db migrate` | Initialise another database |
 
-The database defaults to `data/planning.sqlite`. Set `PLANNING_DB` to change it. One worker owns the writer lock. The dashboard can run alongside it. The worker uses one request per host at a time and up to 15 concurrent sources. Tower Hamlets uses a 1–2 second delay between responses and subsequent requests; other sources default to 2–4 seconds. Busy portals get at least 20 minutes of cooldown. A run stops processing a source after five application errors. Failed jobs remain queued.
+The database defaults to `data/planning.sqlite`. Set `PLANNING_DB` to change it. One worker owns the writer lock. The dashboard can run alongside it. The worker uses one request per host at a time and up to 15 concurrent sources, with a 2–4 second delay between responses and subsequent requests. Busy portals get at least 20 minutes of cooldown. A run stops processing a source after five application errors. Failed jobs remain queued.
 
 Inspect `ops_runs.error`, `ops_checks.error` and `ops_jobs.due` when diagnosing missing records. Only use a private local database. Public planning records can include names and addresses. Never commit harvested data.
 
