@@ -68,7 +68,7 @@ class Client:
                         if (
                             r.status_code in (429, 503)
                             or (r.is_error and "retry-after" in r.headers)
-                            or "Server Problem" in r.text
+                            or (r.is_success and "Server Problem" in r.text)
                         ):
                             retry = r.headers.get("retry-after", "")
                             try:
@@ -83,8 +83,16 @@ class Client:
                             retry_after = max(1200, seconds)
                             self.lock.cooldown_until = time.monotonic() + retry_after
                             self.lock.due = self.lock.cooldown_until
+                            reason = (
+                                "Retry-After header"
+                                if "retry-after" in r.headers
+                                else "HTTP status"
+                                if r.is_error
+                                else "portal error page"
+                            )
                             raise PortalBusy(
-                                retry_after, f" (HTTP {r.status_code} at {url})"
+                                retry_after,
+                                f" ({reason}, HTTP {r.status_code} at {url})",
                             )
                     if r.status_code in (500, 502, 504) and attempt < 2:
                         self.lock.due = max(

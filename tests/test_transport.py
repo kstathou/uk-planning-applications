@@ -105,7 +105,8 @@ def test_two_requests_overlap_but_a_third_waits():
     asyncio.run(check())
 
 
-def test_gateway_timeout_does_not_block_other_pages():
+@pytest.mark.parametrize("status", [500, 502, 504])
+def test_gateway_timeout_does_not_block_other_pages(status):
     async def check():
         failed_calls = 0
 
@@ -113,7 +114,7 @@ def test_gateway_timeout_does_not_block_other_pages():
             nonlocal failed_calls
             if request.url.path.endswith("broken"):
                 failed_calls += 1
-                return httpx.Response(504)
+                return httpx.Response(status, text="<title>Server Problem</title>")
             return httpx.Response(200, text="healthy page")
 
         source = registry()["tower_hamlets"].model_copy(update={"delay": 0})
