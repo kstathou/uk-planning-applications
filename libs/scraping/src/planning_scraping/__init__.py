@@ -3,6 +3,8 @@ import math
 import random
 import time
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from urllib.parse import urljoin, urlsplit
 
 import httpx
@@ -64,23 +66,40 @@ class Client:
                     async with self.slot():
                         r = await self.http.request(method, url, **kwargs)
                         if (
-                            r.status_code == 429
-                            or r.status_code >= 500
+                            r.status_code in (429, 503)
+                            or (r.is_error and "retry-after" in r.headers)
                             or "Server Problem" in r.text
                         ):
                             retry = r.headers.get("retry-after", "")
-                            retry_after = max(
-                                1200, int(retry) if retry.isdigit() else 0
-                            )
+                            try:
+                                seconds = int(retry)
+                            except ValueError:
+                                try:
+                                    seconds = (
+                                        parsedate_to_datetime(retry) - datetime.now(UTC)
+                                    ).total_seconds()
+                                except (TypeError, ValueError, OverflowError):
+                                    seconds = 0
+                            retry_after = max(1200, seconds)
                             self.lock.cooldown_until = time.monotonic() + retry_after
                             self.lock.due = self.lock.cooldown_until
                             raise PortalBusy(
                                 retry_after, f" (HTTP {r.status_code} at {url})"
                             )
+                    if r.status_code in (500, 502, 504) and attempt < 2:
+                        self.lock.due = max(
+                            self.lock.due,
+                            time.monotonic() + self.lock.delay * 2**attempt,
+                        )
+                        continue
                     break
                 except httpx.TransportError:
                     if attempt == 2:
                         raise
+                    self.lock.due = max(
+                        self.lock.due,
+                        time.monotonic() + self.lock.delay * 2**attempt,
+                    )
             if not r.is_redirect:
                 return r.raise_for_status()
             url = urljoin(url, r.headers["location"])

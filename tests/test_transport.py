@@ -103,3 +103,52 @@ def test_two_requests_overlap_but_a_third_waits():
         assert peak == 2
 
     asyncio.run(check())
+
+
+def test_gateway_timeout_does_not_block_other_pages():
+    async def check():
+        failed_calls = 0
+
+        async def respond(request):
+            nonlocal failed_calls
+            if request.url.path.endswith("broken"):
+                failed_calls += 1
+                return httpx.Response(504)
+            return httpx.Response(200, text="healthy page")
+
+        source = registry()["tower_hamlets"].model_copy(update={"delay": 0})
+        client = Client(source, asyncio.Lock())
+        await client.http.aclose()
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(respond)
+        ) as client.http:
+            with pytest.raises(httpx.HTTPStatusError):
+                await client.request("broken")
+            assert (await client.request("healthy")).text == "healthy page"
+        assert failed_calls == 3
+
+    asyncio.run(check())
+
+
+def test_gateway_retry_after_date_pauses_the_host():
+    from datetime import UTC, datetime, timedelta
+    from email.utils import format_datetime
+
+    from planning_scraping import PortalBusy
+
+    async def check():
+        source = registry()["tower_hamlets"].model_copy(update={"delay": 0})
+        client = Client(source, asyncio.Lock())
+        await client.http.aclose()
+        until = datetime.now(UTC) + timedelta(hours=2)
+        transport = httpx.MockTransport(
+            lambda request: httpx.Response(
+                504, headers={"Retry-After": format_datetime(until)}
+            )
+        )
+        async with httpx.AsyncClient(transport=transport) as client.http:
+            with pytest.raises(PortalBusy) as error:
+                await client.request("page")
+        assert 7100 < error.value.retry_after <= 7200
+
+    asyncio.run(check())
