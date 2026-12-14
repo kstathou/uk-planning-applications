@@ -43,13 +43,14 @@ Tower Hamlets publishes online submission counts separately from consultee activ
 | Command after `uv run planning` | Effect |
 | --- | --- |
 | `sync --all` | Discover enabled sources and fetch due cases once |
+| `resume tower_hamlets` | Fetch due saved cases without repeating discovery |
 | `refresh tower_hamlets` | Force a revisit of all known cases for this source |
 | `worker` | Run discovery and refresh cycles until stopped |
 | `normalise --all --rebuild` | Process missing canonical versions from local records, including disabled sources |
 | `dashboard --port 8001` | Read canonical views on localhost |
 | `--db data/other.sqlite db migrate` | Initialise another database |
 
-The database defaults to `data/planning.sqlite`. Set `PLANNING_DB` to change it. One worker owns the writer lock. The dashboard can run alongside it. The worker uses one request per host at a time and up to 15 concurrent sources, with a 2–4 second delay between responses and subsequent requests. Busy portals get at least 20 minutes of cooldown. A run stops processing a source after five application errors. Failed jobs remain queued.
+The database defaults to `data/planning.sqlite`. Set `PLANNING_DB` to change it. One worker owns the writer lock. The dashboard can run alongside it. Tower Hamlets allows up to two requests in flight, with a shared 1–2 second pacing interval; other sources default to one request and 2–4 seconds. Independent detail tabs can overlap, while discovery and pagination stay sequential. Connection and read failures get up to three attempts. Busy responses stop new requests and schedule at least 20 minutes of cooldown. A run stops processing a source after five application errors. Failed jobs remain queued; use `resume` to retry due saved cases without repeating discovery.
 
 Inspect `ops_runs.error`, `ops_checks.error` and `ops_jobs.due` when diagnosing missing records. Only use a private local database. Public planning records can include names and addresses. Never commit harvested data.
 

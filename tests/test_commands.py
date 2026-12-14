@@ -1,6 +1,7 @@
 import asyncio
 import sqlite3
 from contextlib import closing
+from datetime import UTC
 
 import pytest
 from click.testing import CliRunner
@@ -81,3 +82,41 @@ def test_size_control():
     assert (
         asyncio.run(adapter.submit(form, str(adapter.source.base_url))).p.text == "OK"
     )
+
+
+def test_resume_uses_saved_queue(tmp_path, monkeypatch):
+    path = tmp_path / "planning.sqlite"
+    portal = Portal()
+    adapter = load(registry()["tower_hamlets"], portal)
+    with closing(connect(path)) as db:
+        assert asyncio.run(run(db, adapter, "sync", limit=1)) == 1
+
+    async def no_discovery():
+        raise AssertionError("Resume must not repeat discovery")
+
+    adapter.discover = no_discovery
+    monkeypatch.setattr("planning_worker.load", lambda source, client: adapter)
+    result = CliRunner().invoke(cli, ["--db", str(path), "resume", "tower_hamlets"])
+    assert result.exit_code == 0, result.output
+    with closing(connect(path)) as db:
+        assert db.execute("SELECT count(*) FROM canonical_current").fetchone()[0] == 2
+
+
+def test_server_retry_after_survives_worker_exit(tmp_path):
+    from datetime import datetime
+
+    from planning_scraping import PortalBusy
+
+    adapter = load(registry()["tower_hamlets"], Portal())
+
+    async def busy(key):
+        raise PortalBusy(3600)
+
+    adapter.fetch = busy
+    with closing(connect(tmp_path / "planning.sqlite")) as db:
+        with pytest.raises(RuntimeError, match="cooldown scheduled"):
+            asyncio.run(run(db, adapter, "sync"))
+        retry = db.execute("SELECT due FROM ops_jobs WHERE failures=1").fetchone()[0]
+        assert (
+            datetime.fromisoformat(retry) - datetime.now(UTC)
+        ).total_seconds() > 3500

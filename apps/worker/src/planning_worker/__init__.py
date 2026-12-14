@@ -6,7 +6,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from planning_scrapers import load
-from planning_scraping import Client
+from planning_scraping import Client, PortalBusy
 from planning_storage import discover, now, publish, record, register
 
 
@@ -76,7 +76,10 @@ async def run(db, adapter, mode="sync", limit=None, scheduled=False):
                     error = f"{job['external_id']}: {exc}"
                     errors.append(error)
                     failures = job["failures"] + 1
-                    next_check = now(minutes=min(1440, 20 * 2 ** min(7, failures - 1)))
+                    wait_seconds = min(86400, 1200 * 2 ** min(7, failures - 1))
+                    if isinstance(exc, PortalBusy):
+                        wait_seconds = max(wait_seconds, exc.retry_after)
+                    next_check = now(seconds=wait_seconds)
                 with db:
                     db.execute(
                         "UPDATE ops_jobs SET due=?,failures=? WHERE application_id=?",
@@ -87,6 +90,11 @@ async def run(db, adapter, mode="sync", limit=None, scheduled=False):
                         (run_id, app, now(), version, error),
                     )
                 checked += 1
+                if checked % 25 == 0:
+                    print(
+                        f"{s.id}: checked {checked}/{len(jobs)} applications ({len(errors)} errors)",
+                        flush=True,
+                    )
                 if len(errors) >= 5 or (error and "cooldown scheduled" in error):
                     break
     except Exception as exc:
@@ -107,6 +115,13 @@ async def run(db, adapter, mode="sync", limit=None, scheduled=False):
 
 async def execute(db, sources, mode, limit=None):
     locks = defaultdict(asyncio.Lock)
+    for source in sources:
+        lock = locks[source.base_url.host]
+        lock.request_limit = min(
+            getattr(lock, "request_limit", source.request_concurrency),
+            source.request_concurrency,
+        )
+        lock.delay = max(getattr(lock, "delay", 0), source.delay)
     pool = asyncio.Semaphore(15)
 
     async def process(s):

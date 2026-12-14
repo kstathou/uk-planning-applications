@@ -226,3 +226,26 @@ def test_requests():
             assert c.lock.due > 0
 
     asyncio.run(check())
+
+
+def test_failed_tab_cancels_other_detail_requests():
+    async def check():
+        active = set()
+
+        class BrokenPortal:
+            async def request(self, url):
+                tab = parse_qs(urlsplit(url).query)["activeTab"][0]
+                if tab == "summary":
+                    raise ValueError("failed summary")
+                active.add(tab)
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    active.remove(tab)
+
+        adapter = load(registry()["tower_hamlets"], BrokenPortal())
+        with pytest.raises(ValueError, match="failed summary"):
+            await asyncio.wait_for(adapter.fetch("K1"), timeout=1)
+        assert not active
+
+    asyncio.run(check())

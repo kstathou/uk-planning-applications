@@ -135,6 +135,15 @@ def sync(path, source, all_sources):
 @click.argument("source")
 @click.option("--limit", type=click.IntRange(min=1))
 @click.pass_obj
+def resume(path, source, limit):
+    """Process due saved applications without repeating discovery."""
+    dispatch(path, source, False, "resume", limit)
+
+
+@cli.command()
+@click.argument("source")
+@click.option("--limit", type=click.IntRange(min=1))
+@click.pass_obj
 def refresh(path, source, limit):
     """Force a revisit of existing applications."""
     dispatch(path, source, False, "refresh", limit)

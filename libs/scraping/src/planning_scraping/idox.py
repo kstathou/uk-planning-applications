@@ -1,3 +1,4 @@
+import asyncio
 import re
 from urllib.parse import parse_qs, urlencode, urljoin, urlsplit
 
@@ -226,18 +227,36 @@ class Idox:
 
     async def fetch(self, key):
         async def get(tab, url=None):
-            p = await self.page(url or self.link(key, tab))
-            if not any(
-                param(a["href"], "keyVal") == key
-                for a in p.select('a[href*="applicationDetails.do"]')
-            ):
-                raise ValueError(f"Wrong application or missing {tab}")
-            return p
+            for _ in range(2):
+                p = await self.page(url or self.link(key, tab))
+                if any(
+                    param(a["href"], "keyVal") == key
+                    for a in p.select('a[href*="applicationDetails.do"]')
+                ):
+                    return p
+            raise ValueError(f"Wrong application or missing {tab}")
 
-        summary = await get("summary")
-        info = fields(await get("details"))
-        dates = fields(await get("dates"))
-        comments = await get("makeComment")
+        tasks = [
+            asyncio.create_task(get(tab))
+            for tab in (
+                "summary",
+                "details",
+                "dates",
+                "makeComment",
+                "consulteeComments",
+            )
+        ]
+        try:
+            summary, detail_page, date_page, comments, consult = await asyncio.gather(
+                *tasks
+            )
+        except BaseException:
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
+            raise
+        info = fields(detail_page)
+        dates = fields(date_page)
         tab = next(
             (
                 a
@@ -289,7 +308,6 @@ class Idox:
                 if end != len(entries) or not items:
                     raise ValueError("Incomplete comments")
                 public = next_page(p) if end < n else None
-        consult = await get("consulteeComments")
         total = count(consult, "Total Consulted")
         responded = count(consult, "Consultees Responded")
         rows = []
