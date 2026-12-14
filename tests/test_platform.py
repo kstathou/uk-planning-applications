@@ -102,6 +102,23 @@ def size(db, table):
     return db.execute("SELECT count(*) FROM " + table).fetchone()[0]
 
 
+def test_consultations_with_unavailable_dates():
+    class LegacyPortal(Portal):
+        async def request(self, url, **kwargs):
+            response = await super().request(url, **kwargs)
+            return httpx.Response(
+                200, text=response.text.replace("Tue 04 Aug 2026", "Not Available")
+            )
+
+    adapter = load(registry()["tower_hamlets"], LegacyPortal())
+    native = asyncio.run(adapter.fetch("K1"))
+    canonical = adapter.normalise(native)
+    assert len(native.consultations) == len(canonical.consultations) == 2
+    assert all(r["consultation_date"] == "Not Available" for r in native.consultations)
+    assert all(r.consultation_date is None for r in canonical.consultations)
+    assert all(r.response_text is None for r in canonical.consultations)
+
+
 def test_history_replay_and_dashboard(store, tmp_path):
     p = Portal()
     assert crawl(store, p, "sync") == 2

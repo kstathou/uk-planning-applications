@@ -133,7 +133,7 @@ def parse_consultations(page):
         ):
             continue
         org, rest = text(tag).split("Consultation Date:", 1)
-        match = re.match(r"\s*(\w{3} \d{1,2} \w{3} \d{4})(.*)", rest)
+        match = re.match(r"\s*(\w{3} \d{1,2} \w{3} \d{4}|Not Available)(.*)", rest)
         if not match or not org.strip():
             raise ValueError("Incomplete consultation")
         response = re.search(
