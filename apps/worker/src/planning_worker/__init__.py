@@ -116,7 +116,7 @@ async def run(db, adapter, mode="sync", limit=None, scheduled=False):
                     )
                     consecutive_failures = 0
                 except Exception as exc:
-                    error = f"{job['external_id']}: {exc}"
+                    error = f"{job['external_id']}: {str(exc) or repr(exc)}"
                     errors.append(error)
                     failures = job["failures"] + 1
                     consecutive_failures += 1

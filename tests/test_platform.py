@@ -182,6 +182,22 @@ def test_failed_normalisation(store):
     assert size(store, "ops_checks") == 2
 
 
+def test_empty_timeout_message_keeps_exception_type(store):
+    crawl(store, Portal(), "sync")
+
+    class TimedOutPortal:
+        async def request(self, url, **kwargs):
+            raise httpx.ReadTimeout("")
+
+    with pytest.raises(RuntimeError, match="ReadTimeout"):
+        crawl(store, TimedOutPortal())
+    errors = store.execute(
+        "SELECT error FROM ops_checks WHERE error IS NOT NULL"
+    ).fetchall()
+    assert len(errors) == 2
+    assert all("ReadTimeout" in row[0] for row in errors)
+
+
 def test_sources(store):
     for s in registry().values():
         register(store, load(s))
