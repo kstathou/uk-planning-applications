@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block body %}
+<h1>Coverage</h1>
+<p>Capabilities describe what each source publishes. Individual records may have gaps.</p>
+<section class="scroll"><table><tr><th>Authority</th><th>Published data</th><th>Last successful run</th></tr>
+{% for row in rows %}<tr><td>{{ row.authority_name }}</td>
+<td>{% for name,available in (row.capabilities_json|decode).items() %}<span class="pill {{ 'off' if not available }}">{{ name|label }} · {{ available|display }}</span> {% endfor %}</td>
+<td>{{ row.last_success_at or 'No successful run' }}</td></tr>
+{% else %}<tr><td colspan="3">No authorities registered.</td></tr>{% endfor %}</table></section>
+{% endblock %}

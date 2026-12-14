@@ -1,0 +1,14 @@
+id = "leeds"
+name = "Leeds"
+country = "england"
+provider = "idox"
+base_url = "https://publicaccess.leeds.gov.uk/online-applications/"
+enabled = false
+native_version = 1
+normaliser_version = 1
+
+[capabilities]
+comment_counts = true
+public_comment_text = false
+consultations = true
+related_cases = true

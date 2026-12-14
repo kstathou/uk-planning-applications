@@ -1,0 +1,45 @@
+{% extends "base.html" %}
+{% block body %}
+<div class="line"><h1>{{ pages[path] }}</h1>
+{% if path!='/changes' %}<a class="button outline" href="/applications.csv?{{ qs }}">Download CSV ↓</a>{% endif %}</div>
+<form>
+<div class="filters">
+<label class="search">Search<input name="q" value="{{ params.get('q','') }}" placeholder="Reference, proposal, address or postcode"></label>
+{% for name,title in options.items() %}
+{% if name=='decision' %}</div><details {% if params.get("decision") or params.get("min_comments") or params.get('sort') or params.get('event') or params.get("ward") or params.get("application_type") or params.get("count_scope") or "_from=" in qs or "_to=" in qs %}open{% endif %}><summary>More filters &amp; sorting</summary><div class="filters">{% endif %}
+<label>{{ title }}<select name="{{ name }}"><option value="">All</option>{% for opt in choices[name] %}<option value="{{ opt }}" {% if params.get(name)==opt %}selected{% endif %}>{{ opt|label }}</option>{% endfor %}</select></label>
+{% endfor %}
+<label>Minimum comments<input name="min_comments" type="number" min="0" value="{{ params.get('min_comments','') }}"></label>
+{% for field,title in dates.items() %}{% for suffix in ['from','to'] %}
+{% set name=field+'_'+suffix %}<label>{{ title }} {{ suffix }}<input type="date" name="{{ name }}" value="{{ params.get(name,'') }}"></label>
+{% endfor %}{% endfor %}
+{% if path=='/changes' %}<label>Changed field<input name="event" value="{{ params.get('event','') }}" placeholder="e.g. proposal"></label>{% endif %}
+<label>Sort by<select name="sort">{% for key in orders %}<option {% if params.get('sort')==key %}selected{% endif %}>{{ key }}</option>{% endfor %}</select></label>
+</div></details>
+<div class="actions"><button>Apply filters</button><a href="{{ path }}">Reset</a></div></form>
+{% if stats is defined %}
+<div class="stats">{% for title,key in [('Applications','total'),('Authorities','authorities'),('Validated in 7 days','validated'),('Pending','pending'),('Decided in 7 days','decided'),('Deadlines ahead','upcoming')] %}
+<div><small>{{ title }}</small><strong>{{ '{:,}'.format(stats[key]) }}</strong></div>{% endfor %}</div>
+<div class="charts">{% for name,(items,maximum) in charts.items() %}
+<section><h2>{{ name }}</h2>{% for caption,value in items %}
+<div class="bar"><span>{{ caption|replace('_',' ') }}</span><meter min="0" max="{{ maximum }}" value="{{ value }}"></meter><b>{{ value }}</b></div>
+{% else %}<p>No data for this selection.</p>{% endfor %}</section>{% endfor %}</div>
+<p>{% if median[0]!=none %}Median time from validation to decision was <b>{{ median[0] }} days</b> across {{ median[1] }} records with both dates. {% endif %}{{ stats.reporting }} of {{ stats.total }} applications report comment counts. Online counts exclude submissions through other channels.</p>
+{% endif %}
+<section class="results">
+<div class="line"><h2>{% if path=='/' %}Latest updates{% elif path=='/changes' %}{{ count }} changes{% else %}{{ count }} applications{% endif %}</h2>
+{% if path=='/' %}<a href="/applications?{{ qs }}">View all →</a>{% endif %}</div>
+<div class="scroll"><table><thead><tr><th>Reference</th><th>Location &amp; proposal</th><th>Status</th>
+{% if path=='/changes' %}<th>Changes</th><th>Observed</th>{% else %}<th>Comments</th><th>Validated</th>{% endif %}</tr></thead>
+<tbody>{% for row in rows %}
+<tr><td><a href="/applications/{{ row.application_id }}">{{ row.reference }}</a><small>{{ row.authority_name }}</small></td>
+<td>{{ row.address }}<small class="proposal">{{ row.proposal }}</small></td>
+<td><span class="pill">{{ row.status|label }}</span><small>{{ (row.decision or '')|label }}</small></td>
+{% if path=='/changes' %}<td>{% for field in (row.changes_json or '{}')|decode %}{{ field|label }}{{ ', ' if not loop.last }}{% endfor %}</td><td>{{ row.observed_at[:10] }}</td>
+{% else %}<td>{{ (row.total_count if row.total_count!=none else row.online_count)|display }}<small>{{ (row.count_scope or '')|label }}</small></td><td>{{ row.validated_date or '–' }}</td>{% endif %}</tr>
+{% else %}<tr><td colspan="5">No matching records. Try different filters or check coverage.</td></tr>{% endfor %}</tbody></table></div>
+{% if path!='/' and count>limit %}<div class="line footer">
+{% if page>1 %}<a href="?{{ qs }}&amp;page={{ page-1 }}">← Previous</a>{% endif %} Page {{ page }} of {{ (count+limit-1)//limit }}
+{% if page*limit<count %}<a href="?{{ qs }}&amp;page={{ page+1 }}">Next →</a>{% endif %}</div>{% endif %}
+</section>
+{% endblock %}

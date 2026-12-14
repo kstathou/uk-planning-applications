@@ -1,0 +1,16 @@
+id = "tower_hamlets"
+name = "Tower Hamlets"
+country = "england"
+provider = "idox"
+base_url = "https://development.towerhamlets.gov.uk/online-applications/"
+enabled = true
+delay = 0.5
+request_concurrency = 2
+native_version = 1
+normaliser_version = 1
+
+[capabilities]
+comment_counts = true
+public_comment_text = false
+consultations = true
+related_cases = true
