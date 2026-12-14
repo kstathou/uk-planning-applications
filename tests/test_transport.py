@@ -1,9 +1,11 @@
 import asyncio
+from types import SimpleNamespace
 
 import httpx
+import planning_scraping
 import pytest
 from planning_scrapers import registry
-from planning_scraping import Client
+from planning_scraping import Client, PortalBusy
 
 
 def test_retries_read_error():
@@ -105,6 +107,47 @@ def test_two_requests_overlap_but_a_third_waits():
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("response_seconds", [0.25, 2.0])
+def test_response_completion_does_not_delay_next_start(monkeypatch, response_seconds):
+    async def check():
+        clock = 0.0
+        starts = []
+
+        async def advance(seconds):
+            nonlocal clock
+            clock += seconds
+
+        async def respond(request):
+            nonlocal clock
+            starts.append(clock)
+            clock += response_seconds
+            return httpx.Response(200, text="complete response")
+
+        monkeypatch.setattr(
+            planning_scraping, "time", SimpleNamespace(monotonic=lambda: clock)
+        )
+        monkeypatch.setattr(
+            planning_scraping, "random", SimpleNamespace(uniform=lambda low, high: 1.5)
+        )
+        monkeypatch.setattr(
+            planning_scraping,
+            "asyncio",
+            SimpleNamespace(Semaphore=asyncio.Semaphore, sleep=advance),
+        )
+        source = registry()["tower_hamlets"].model_copy(update={"delay": 1})
+        client = Client(source, asyncio.Lock())
+        await client.http.aclose()
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(respond)
+        ) as client.http:
+            for page in ("first", "second"):
+                response = await client.request(page)
+                assert response.text == "complete response"
+        assert starts == [0.0, max(1.5, response_seconds)]
+
+    asyncio.run(check())
+
+
 @pytest.mark.parametrize("status", [500, 502, 504])
 def test_gateway_timeout_does_not_block_other_pages(status):
     async def check():
@@ -131,11 +174,48 @@ def test_gateway_timeout_does_not_block_other_pages(status):
     asyncio.run(check())
 
 
+@pytest.mark.parametrize(
+    ("status", "retry_after", "expected_seconds"),
+    [
+        (429, "5", 5),
+        (504, "5", 5),
+        (503, "0", 1),
+        (503, "Thu, 01 Jan 1970 00:00:00 GMT", 1),
+        (503, None, 60),
+        (503, "not a date or delay", 60),
+        (503, "-5", 60),
+    ],
+)
+def test_retry_after_deadline(status, retry_after, expected_seconds):
+    async def check():
+        calls = 0
+
+        async def respond(request):
+            nonlocal calls
+            calls += 1
+            headers = {"Retry-After": retry_after} if retry_after is not None else {}
+            return httpx.Response(status, headers=headers)
+
+        source = registry()["tower_hamlets"].model_copy(update={"delay": 0})
+        client = Client(source, asyncio.Lock())
+        await client.http.aclose()
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(respond)
+        ) as client.http:
+            with pytest.raises(PortalBusy) as error:
+                await client.request("busy")
+            assert error.value.retry_after == expected_seconds
+            with pytest.raises(PortalBusy) as subsequent:
+                await client.request("another-page")
+            assert 0 < subsequent.value.retry_after <= expected_seconds
+        assert calls == 1
+
+    asyncio.run(check())
+
+
 def test_gateway_retry_after_date_pauses_the_host():
     from datetime import UTC, datetime, timedelta
     from email.utils import format_datetime
-
-    from planning_scraping import PortalBusy
 
     async def check():
         source = registry()["tower_hamlets"].model_copy(update={"delay": 0})

@@ -17,7 +17,7 @@ uv run planning sync tower_hamlets
 uv run planning dashboard
 ```
 
-Open [the local dashboard](http://127.0.0.1:8000). The first scrape enumerates the entire current list even with a limit. The limit caps detail requests by application. Sync resumes outstanding jobs and revisits due cases. Expect the first unrestricted crawl to take hours. Check the portal's access conditions before scheduling.
+Open [the local dashboard](http://127.0.0.1:8000). The first scrape enumerates the entire current list even with a limit. The limit caps detail requests by application. Sync resumes outstanding jobs and revisits due cases. Each complete application requires several page requests; runtime depends on portal latency, pagination, and retries. Keep the computer awake during local collection. Check the portal's access conditions before scheduling.
 
 To try the UI offline, use a separate synthetic dataset. Run the first command once.
 
@@ -50,7 +50,9 @@ Tower Hamlets publishes online submission counts separately from consultee activ
 | `dashboard --port 8001` | Read canonical views on localhost |
 | `--db data/other.sqlite db migrate` | Initialise another database |
 
-The database defaults to `data/planning.sqlite`. Set `PLANNING_DB` to change it. One worker owns the writer lock. The dashboard can run alongside it. Tower Hamlets allows up to two requests in flight, with a shared 1–2 second pacing interval; other sources default to one request and 2–4 seconds. Independent detail tabs can overlap, while discovery and pagination stay sequential. Connection failures and HTTP 500, 502, and 504 responses get up to three attempts before the affected case is deferred. HTTP 429, 503, explicit `Retry-After`, and portal-busy pages returned with HTTP 200 stop new requests and schedule at least 20 minutes of host cooldown. Run errors identify which signal caused the pause. A run stops processing a source after five application errors. Failed jobs remain queued; use `resume` to retry due saved cases without repeating discovery.
+The database defaults to `data/planning.sqlite`. Set `PLANNING_DB` to change it. One worker owns the writer lock. The dashboard can run alongside it. Tower Hamlets allows up to two requests in flight, with a shared 0.25–0.5 second interval between request starts; other sources default to one request and 2–4 seconds. Response completion does not add another delay. Independent detail tabs can overlap, while discovery and pagination stay sequential. See [the timing measurements](docs/performance.md) for the scope and limits of the live comparison.
+
+Connection failures and HTTP 500, 502, and 504 responses get up to three attempts before the affected case is deferred. Ordinary failed cases use exponential retries starting at 30 seconds and capped at one hour. HTTP 429, 503, explicit `Retry-After`, and portal-busy pages returned with HTTP 200 stop new requests. Valid server retry delays are honored with a one-second minimum; missing or invalid delays use a 60-second fallback. The saved deadline also blocks discovery and detail requests after a worker restart. Run errors retain the original retry header. A run stops processing a source after five consecutive application errors or a host cooldown. Failed jobs remain queued; use `resume` to retry due saved cases without repeating discovery.
 
 Inspect `ops_runs.error`, `ops_checks.error` and `ops_jobs.due` when diagnosing missing records. Only use a private local database. Public planning records can include names and addresses. Never commit harvested data.
 

@@ -1,12 +1,14 @@
 import asyncio
 import sqlite3
 from contextlib import closing
-from datetime import UTC
+from datetime import UTC, datetime, timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 from click.testing import CliRunner
 from planning_cli.main import cli
 from planning_scrapers import load, registry
+from planning_scraping import PortalBusy
 from planning_storage import connect, register
 from planning_worker import run
 from test_platform import Portal
@@ -102,11 +104,95 @@ def test_resume_uses_saved_queue(tmp_path, monkeypatch):
         assert db.execute("SELECT count(*) FROM canonical_current").fetchone()[0] == 2
 
 
-def test_server_retry_after_survives_worker_exit(tmp_path):
-    from datetime import datetime
+@pytest.mark.parametrize("retry_seconds", [5, 3600])
+def test_server_retry_after_survives_worker_exit(tmp_path, retry_seconds):
+    adapter = load(registry()["tower_hamlets"], Portal())
 
-    from planning_scraping import PortalBusy
+    async def busy(key):
+        raise PortalBusy(retry_seconds)
 
+    adapter.fetch = busy
+    with closing(connect(tmp_path / "planning.sqlite")) as db:
+        before = datetime.now(UTC)
+        with pytest.raises(RuntimeError, match="cooldown scheduled"):
+            asyncio.run(run(db, adapter, "sync"))
+        after = datetime.now(UTC)
+        retry = db.execute("SELECT due FROM ops_jobs WHERE failures=1").fetchone()[0]
+        assert (
+            before + timedelta(seconds=retry_seconds)
+            <= datetime.fromisoformat(retry)
+            <= after + timedelta(seconds=retry_seconds)
+        )
+        assert db.execute("SELECT count(*) FROM ops_checks").fetchone()[0] == 1
+
+
+def test_record_failure_retry_backoff(tmp_path):
+    adapter = load(registry()["tower_hamlets"], Portal(missing=True))
+
+    async def broken(key):
+        raise ValueError("Missing details")
+
+    adapter.fetch = broken
+    with closing(connect(tmp_path / "planning.sqlite")) as db:
+        for failures, seconds in enumerate(
+            [30, 60, 120, 240, 480, 960, 1920, 3600, 3600], start=1
+        ):
+            before = datetime.now(UTC)
+            with pytest.raises(RuntimeError, match="K1: Missing details"):
+                asyncio.run(run(db, adapter, "sync" if failures == 1 else "refresh"))
+            after = datetime.now(UTC)
+            job = db.execute("SELECT due,failures FROM ops_jobs").fetchone()
+            assert job["failures"] == failures
+            assert (
+                before + timedelta(seconds=seconds)
+                <= datetime.fromisoformat(job["due"])
+                <= after + timedelta(seconds=seconds)
+            )
+        assert db.execute("SELECT count(*) FROM ops_checks").fetchone()[0] == 9
+        assert db.execute("SELECT count(*) FROM canonical_current").fetchone()[0] == 0
+
+
+def test_source_stops_after_five_consecutive_failures(tmp_path):
+    adapter = load(registry()["tower_hamlets"], Portal())
+    fetch = adapter.fetch
+    attempted = []
+
+    async def discover():
+        return {f"K{i}": f"PA/{i}" for i in range(1, 12)}
+
+    async def sometimes_broken(key):
+        attempted.append(key)
+        if key != "K5":
+            raise ValueError("Missing details")
+        return await fetch(key)
+
+    adapter.discover = discover
+    adapter.fetch = sometimes_broken
+    with closing(connect(tmp_path / "planning.sqlite")) as db:
+        with pytest.raises(RuntimeError) as error:
+            asyncio.run(run(db, adapter, "sync"))
+        assert attempted == [f"K{i}" for i in range(1, 11)]
+        errors = [f"K{i}: Missing details" for i in range(1, 11) if i != 5]
+        saved_error = db.execute("SELECT error FROM ops_runs").fetchone()[0]
+        assert saved_error.split(" | ") == errors
+        assert str(error.value) == "tower_hamlets " + " | ".join(errors)
+        assert db.execute("SELECT count(*) FROM canonical_current").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM ops_checks").fetchone()[0] == 10
+        assert (
+            db.execute(
+                "SELECT count(*) FROM ops_checks WHERE error IS NOT NULL"
+            ).fetchone()[0]
+            == 9
+        )
+        untouched = db.execute(
+            "SELECT j.failures FROM ops_jobs j JOIN native_applications a "
+            "ON a.id=j.application_id WHERE a.external_id='K11'"
+        ).fetchone()[0]
+        assert untouched == 0
+
+
+@pytest.mark.parametrize("mode", ["resume", "sync"])
+def test_saved_cooldown_blocks_repeated_runs_before_network(tmp_path, mode):
     adapter = load(registry()["tower_hamlets"], Portal())
 
     async def busy(key):
@@ -116,7 +202,67 @@ def test_server_retry_after_survives_worker_exit(tmp_path):
     with closing(connect(tmp_path / "planning.sqlite")) as db:
         with pytest.raises(RuntimeError, match="cooldown scheduled"):
             asyncio.run(run(db, adapter, "sync"))
-        retry = db.execute("SELECT due FROM ops_jobs WHERE failures=1").fetchone()[0]
+        deadline = db.execute("SELECT due FROM ops_jobs WHERE failures=1").fetchone()[0]
+        with db:
+            stamp = datetime.now(UTC).isoformat()
+            db.execute(
+                "INSERT INTO ops_runs(source_id,started_at,finished_at,kind) "
+                "VALUES(?,?,?,?)",
+                (adapter.source.id, stamp, stamp, "resume"),
+            )
+        adapter.discover = AsyncMock(side_effect=AssertionError("Unexpected discovery"))
+        adapter.fetch = AsyncMock(
+            side_effect=AssertionError("Unexpected detail request")
+        )
+        for _ in range(3):
+            with pytest.raises(RuntimeError, match="cooldown scheduled"):
+                asyncio.run(run(db, adapter, mode))
+        adapter.discover.assert_not_awaited()
+        adapter.fetch.assert_not_awaited()
+        assert db.execute("SELECT count(*) FROM ops_checks").fetchone()[0] == 1
         assert (
-            datetime.fromisoformat(retry) - datetime.now(UTC)
-        ).total_seconds() > 3500
+            db.execute("SELECT due FROM ops_jobs WHERE failures=1").fetchone()[0]
+            == deadline
+        )
+
+
+@pytest.mark.parametrize("recovery", ["ordinary_failure", "success"])
+def test_old_busy_check_does_not_pause_later_jobs(tmp_path, recovery):
+    adapter = load(registry()["tower_hamlets"], Portal())
+    fetch = adapter.fetch
+
+    async def busy(key):
+        raise PortalBusy(3600)
+
+    adapter.fetch = busy
+    with closing(connect(tmp_path / "planning.sqlite")) as db:
+        with pytest.raises(RuntimeError, match="cooldown scheduled"):
+            asyncio.run(run(db, adapter, "sync"))
+        with db:
+            db.execute(
+                "UPDATE ops_jobs SET due=? WHERE failures=1",
+                ((datetime.now(UTC) - timedelta(seconds=1)).isoformat(),),
+            )
+
+        async def recover(key):
+            if recovery == "ordinary_failure" and key == "K1":
+                raise ValueError("Missing details")
+            return await fetch(key)
+
+        adapter.fetch = recover
+        if recovery == "ordinary_failure":
+            with pytest.raises(RuntimeError, match="K1: Missing details"):
+                asyncio.run(run(db, adapter, "resume", limit=1))
+        else:
+            assert asyncio.run(run(db, adapter, "resume", limit=1)) == 1
+        job = db.execute(
+            "SELECT j.due,j.failures FROM ops_jobs j JOIN native_applications a "
+            "ON a.id=j.application_id WHERE a.external_id='K1'"
+        ).fetchone()
+        assert datetime.fromisoformat(job["due"]) > datetime.now(UTC)
+        assert job["failures"] == (2 if recovery == "ordinary_failure" else 0)
+        assert asyncio.run(run(db, adapter, "resume")) == 1
+        assert db.execute("SELECT count(*) FROM ops_checks").fetchone()[0] == 3
+        assert db.execute("SELECT count(*) FROM canonical_current").fetchone()[0] == (
+            1 if recovery == "ordinary_failure" else 2
+        )

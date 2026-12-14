@@ -3,6 +3,7 @@ import fcntl
 import logging
 from collections import defaultdict
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 from planning_scrapers import load
@@ -27,6 +28,19 @@ def due(db, s):
     ).fetchone()
 
 
+def cooldown_due(db, source_id):
+    return db.execute(
+        """SELECT max(j.due) FROM ops_jobs j
+        JOIN native_applications a ON a.id=j.application_id
+        JOIN ops_checks c ON c.id=(
+            SELECT max(id) FROM ops_checks WHERE application_id=a.id
+        )
+        WHERE a.source_id=? AND j.failures>0 AND j.due>?
+        AND c.error LIKE '%: Portal busy%cooldown scheduled for % seconds'""",
+        (source_id, now()),
+    ).fetchone()[0]
+
+
 async def run(db, adapter, mode="sync", limit=None, scheduled=False):
     s = adapter.source
     schema = register(db, adapter)
@@ -38,6 +52,12 @@ async def run(db, adapter, mode="sync", limit=None, scheduled=False):
     errors = []
     checked = 0
     try:
+        retry = cooldown_due(db, s.id) if mode != "rebuild" else None
+        if retry:
+            raise PortalBusy(
+                (datetime.fromisoformat(retry) - datetime.now(UTC)).total_seconds(),
+                " (saved source deadline)",
+            )
         if mode == "rebuild":
             for r in db.execute(
                 "SELECT id FROM native_applications WHERE source_id=?", (s.id,)
@@ -55,10 +75,12 @@ async def run(db, adapter, mode="sync", limit=None, scheduled=False):
                 "SELECT a.id,a.external_id,j.failures FROM ops_jobs j JOIN native_applications a ON a.id=j.application_id WHERE a.source_id=? AND (j.due<=? OR ?) ORDER BY j.due,a.id LIMIT ?",
                 (s.id, now(), mode == "refresh" and not scheduled, limit or -1),
             ).fetchall()
+            consecutive_failures = 0
             for job in jobs:
                 app = job["id"]
                 error = version = None
                 failures = 0
+                host_busy = False
                 try:
                     item = await adapter.fetch(job["external_id"])
                     if not isinstance(item, adapter.model):
@@ -72,13 +94,18 @@ async def run(db, adapter, mode="sync", limit=None, scheduled=False):
                         if state in ("decided", "closed", "withdrawn")
                         else now(hours=s.active_hours)
                     )
+                    consecutive_failures = 0
                 except Exception as exc:
                     error = f"{job['external_id']}: {exc}"
                     errors.append(error)
                     failures = job["failures"] + 1
-                    wait_seconds = min(86400, 1200 * 2 ** min(7, failures - 1))
-                    if isinstance(exc, PortalBusy):
-                        wait_seconds = max(wait_seconds, exc.retry_after)
+                    consecutive_failures += 1
+                    host_busy = isinstance(exc, PortalBusy)
+                    wait_seconds = (
+                        exc.retry_after
+                        if host_busy
+                        else min(3600, 30 * 2 ** min(7, failures - 1))
+                    )
                     next_check = now(seconds=wait_seconds)
                 with db:
                     db.execute(
@@ -95,7 +122,7 @@ async def run(db, adapter, mode="sync", limit=None, scheduled=False):
                         f"{s.id}: checked {checked}/{len(jobs)} applications ({len(errors)} errors)",
                         flush=True,
                     )
-                if len(errors) >= 5 or (error and "cooldown scheduled" in error):
+                if consecutive_failures >= 5 or host_busy:
                     break
     except Exception as exc:
         errors.append(str(exc) or repr(exc))
@@ -148,4 +175,4 @@ async def execute(db, sources, mode, limit=None):
             return
         for error in errors:
             logging.error("%s", error)
-        await asyncio.sleep(1200 if errors else 300)
+        await asyncio.sleep(30 if errors else 300)

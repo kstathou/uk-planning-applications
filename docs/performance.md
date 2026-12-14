@@ -1,0 +1,23 @@
+# Tower Hamlets request timing
+
+The previous transport postponed the next request twice: when a request started and when its response completed. The updated transport spaces request starts and permits at most two requests in flight. It also honors valid `Retry-After` values instead of extending every delay to at least 20 minutes. Ordinary record errors no longer stop an otherwise healthy source after five accumulated failures.
+
+## Live comparison on 14 December 2026
+
+Five alternating rounds fetched the same complete five-page application with each configuration. Every fetched record matched the saved native record. All 75 requests completed successfully, with no more than two in flight. Each run used a new HTTP client.
+
+| Configuration | Median application time | Range across five runs |
+| --- | ---: | ---: |
+| Previous pacing, 1–2 seconds | 10.81 s | 9.82–12.81 s |
+| Start spacing only, 1–2 seconds | 8.07 s | 6.95–8.37 s |
+| Start spacing only, 0.25–0.5 seconds | 4.32 s | 4.17–4.65 s |
+
+Mean network request time in the last configuration was 1.42 seconds. The comparison establishes an improvement for one repeatedly fetched application. It does not establish the same ratio for an entire crawl.
+
+Two additional cases validated the faster setting against saved complete records: one with 45 consultations required nine requests and took 24.58 seconds; one with three related records required six requests and took 13.34 seconds. Both matched. Pagination and slower individual pages remain material costs.
+
+An earlier uninterrupted run completed 165 applications in 48.68 minutes under the previous settings. It observed 1,033 HTTP response headers, including one 504. That is roughly six page requests per application. Other runs included substantial computer sleep and cannot measure active throughput. Response-header logs alone do not establish that bodies or parsed records succeeded.
+
+At about 3,000 requests for 505 complete applications, two concurrent requests with 1.4-second mean network latency have a network-only lower bound around 35 minutes. Pagination, pacing, validation, and retries add time. A ten-minute full crawl at that latency would require substantially more concurrency, which these measurements have not validated.
+
+Regression tests cover start spacing, concurrency limits, bounded retries, short and long server retry deadlines, persistence across blocked runs, and consecutive-failure handling. Raw live measurements remain in the ignored local `data/` directory; no harvested application data is committed.

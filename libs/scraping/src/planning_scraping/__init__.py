@@ -47,13 +47,7 @@ class Client:
                         self.lock.due = current + self.lock.delay * random.uniform(1, 2)
                         break
                 await asyncio.sleep(pause)
-            try:
-                yield
-            finally:
-                self.lock.due = max(
-                    self.lock.due,
-                    time.monotonic() + self.lock.delay * random.uniform(1, 2),
-                )
+            yield
 
     async def request(self, url, method="GET", **kwargs):
         base = str(self.source.base_url)
@@ -73,18 +67,24 @@ class Client:
                             retry = r.headers.get("retry-after", "")
                             try:
                                 seconds = int(retry)
+                                if seconds < 0:
+                                    seconds = None
                             except ValueError:
                                 try:
-                                    seconds = (
-                                        parsedate_to_datetime(retry) - datetime.now(UTC)
-                                    ).total_seconds()
+                                    seconds = max(
+                                        0,
+                                        (
+                                            parsedate_to_datetime(retry)
+                                            - datetime.now(UTC)
+                                        ).total_seconds(),
+                                    )
                                 except (TypeError, ValueError, OverflowError):
-                                    seconds = 0
-                            retry_after = max(1200, seconds)
+                                    seconds = None
+                            retry_after = max(1, seconds) if seconds is not None else 60
                             self.lock.cooldown_until = time.monotonic() + retry_after
                             self.lock.due = self.lock.cooldown_until
                             reason = (
-                                "Retry-After header"
+                                f"Retry-After={retry!r}"
                                 if "retry-after" in r.headers
                                 else "HTTP status"
                                 if r.is_error
