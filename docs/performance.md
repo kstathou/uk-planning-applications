@@ -24,6 +24,8 @@ Gateway failures on application detail pages now defer the affected application 
 
 A separate sequential fetch of a previously failing application completed all six pages in 28.90 seconds. Its summary request alone took 14.42 seconds. That confirms substantial network waiting for this case, but one successful sequential attempt does not establish that concurrency caused earlier failures.
 
+Later, 13 consecutive HTTP 502 responses affected 12 different applications across fresh clients. Partial responses subsequently recovered, but per-request retries could still leave one application running for minutes. Application fetches now have a configurable 180-second overall deadline; expiry cancels outstanding tabs and leaves the record queued. Timeout exceptions with empty messages retain their type in saved errors. These changes bound and expose stalls; they do not make the remote service faster.
+
 An earlier uninterrupted run completed 165 applications in 48.68 minutes under the previous settings. It observed 1,033 HTTP response headers, including one 504. That is roughly six page requests per application. Other runs included substantial computer sleep and cannot measure active throughput. Response-header logs alone do not establish that bodies or parsed records succeeded.
 
 At about 3,000 requests for 505 complete applications, two concurrent requests with 1.4-second mean network latency have a network-only lower bound around 35 minutes. Pagination, pacing, validation, and retries add time. A ten-minute full crawl at that latency would require substantially more concurrency, which these measurements have not validated.

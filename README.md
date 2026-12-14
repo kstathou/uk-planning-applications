@@ -54,6 +54,8 @@ The database defaults to `data/planning.sqlite`. Set `PLANNING_DB` to change it.
 
 Connection failures and HTTP 500, 502, and 504 responses get up to three attempts before the affected case is deferred. A valid `Retry-After` on a gateway error for an application detail page instead defers that application until its deadline, while other applications continue. Queued tabs, restarts, and forced `refresh` respect that deadline. Ordinary failed cases use exponential retries starting at 30 seconds and capped at one hour.
 
+Each application fetch has a 180-second overall deadline, including tab requests, pagination, and retries. A timeout cancels outstanding tabs, preserves the previous saved record, and schedules a retry. Sources can override `application_timeout` in seconds when unusually large records need more time. Empty transport errors retain their exception type in the run log.
+
 HTTP 429, 503, other explicit `Retry-After` errors, and portal-busy pages returned with HTTP 200 pause the source. Valid server delays have a one-second minimum; missing or invalid overload delays use a 60-second fallback. Saved source deadlines also block discovery and detail requests after a restart. Run errors retain the original retry header. A run stops processing a source after five consecutive application errors or a source cooldown. Failed jobs remain queued; use `resume` to retry due saved cases without repeating discovery.
 
 Inspect `ops_runs.error`, `ops_checks.error` and `ops_jobs.due` when diagnosing missing records. Only use a private local database. Public planning records can include names and addresses. Never commit harvested data.

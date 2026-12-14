@@ -102,7 +102,8 @@ async def run(db, adapter, mode="sync", limit=None, scheduled=False):
                 failures = 0
                 host_busy = False
                 try:
-                    item = await adapter.fetch(job["external_id"])
+                    async with asyncio.timeout(s.application_timeout):
+                        item = await adapter.fetch(job["external_id"])
                     if not isinstance(item, adapter.model):
                         raise TypeError("Adapter returned an unvalidated record")
                     if adapter.identity(item) != job["external_id"]:

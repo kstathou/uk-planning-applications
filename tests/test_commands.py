@@ -172,6 +172,36 @@ def test_record_failure_retry_backoff(tmp_path):
         assert db.execute("SELECT count(*) FROM canonical_current").fetchone()[0] == 0
 
 
+def test_application_deadline_cancels_tabs_and_continues(tmp_path):
+    cancelled = []
+
+    class StalledPortal(Portal):
+        async def request(self, url, **kwargs):
+            if "keyVal=K1" in url:
+                try:
+                    await asyncio.Event().wait()
+                finally:
+                    cancelled.append(url)
+            return await super().request(url, **kwargs)
+
+    source = registry()["tower_hamlets"].model_copy(
+        update={"application_timeout": 0.05}
+    )
+    adapter = load(source, StalledPortal())
+    with closing(connect(tmp_path / "planning.sqlite")) as db:
+
+        async def check():
+            with pytest.raises(RuntimeError, match="K1: TimeoutError"):
+                await asyncio.wait_for(run(db, adapter, "sync"), timeout=1)
+
+        asyncio.run(check())
+        assert len(cancelled) == 5
+        assert db.execute("SELECT count(*) FROM native_versions").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM canonical_current").fetchone()[0] == 1
+        assert db.execute("SELECT sum(failures) FROM ops_jobs").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM ops_checks").fetchone()[0] == 2
+
+
 def test_source_stops_after_five_consecutive_failures(tmp_path):
     adapter = load(registry()["tower_hamlets"], Portal())
     fetch = adapter.fetch
