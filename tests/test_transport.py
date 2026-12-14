@@ -5,7 +5,7 @@ import httpx
 import planning_scraping
 import pytest
 from planning_scrapers import registry
-from planning_scraping import Client, PortalBusy
+from planning_scraping import ApplicationDeferred, Client, PortalBusy
 
 
 def test_retries_read_error():
@@ -231,5 +231,169 @@ def test_gateway_retry_after_date_pauses_the_host():
             with pytest.raises(PortalBusy) as error:
                 await client.request("page")
         assert 7100 < error.value.retry_after <= 7200
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("status", [500, 502, 504])
+def test_gateway_retry_defers_only_affected_application(status):
+    async def check():
+        calls = []
+
+        async def respond(request):
+            key = request.url.params["keyVal"]
+            calls.append(key)
+            if key == "K1":
+                return httpx.Response(status, headers={"Retry-After": "120"})
+            return httpx.Response(200, text="healthy application")
+
+        source = registry()["tower_hamlets"].model_copy(update={"delay": 0})
+        client = Client(source, asyncio.Lock())
+        await client.http.aclose()
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(respond)
+        ) as client.http:
+            with pytest.raises(ApplicationDeferred) as error:
+                await client.request(
+                    "applicationDetails.do?keyVal=K1&activeTab=summary"
+                )
+            assert error.value.retry_after == 120
+            response = await client.request(
+                "applicationDetails.do?keyVal=K2&activeTab=summary"
+            )
+            assert response.text == "healthy application"
+        assert calls == ["K1", "K2"]
+
+    asyncio.run(check())
+
+
+def test_queued_sibling_tabs_observe_application_deadline():
+    async def check():
+        calls = []
+        summary_started = asyncio.Event()
+        release_summary = asyncio.Event()
+
+        async def respond(request):
+            key, tab = request.url.params["keyVal"], request.url.params["activeTab"]
+            calls.append((key, tab))
+            if (key, tab) == ("K1", "summary"):
+                summary_started.set()
+                await release_summary.wait()
+                return httpx.Response(504, headers={"Retry-After": "120"})
+            return httpx.Response(200, text="healthy application")
+
+        source = registry()["tower_hamlets"].model_copy(
+            update={"delay": 0, "request_concurrency": 1}
+        )
+        client = Client(source, asyncio.Lock())
+        await client.http.aclose()
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(respond)
+        ) as client.http:
+            tasks = [
+                asyncio.create_task(
+                    client.request("applicationDetails.do?keyVal=K1&activeTab=summary")
+                )
+            ]
+            try:
+                await asyncio.wait_for(summary_started.wait(), timeout=1)
+                tasks.extend(
+                    asyncio.create_task(
+                        client.request(
+                            f"applicationDetails.do?keyVal={key}&activeTab={tab}"
+                        )
+                    )
+                    for key, tab in [
+                        ("K1", "details"),
+                        ("K1", "dates"),
+                        ("K2", "summary"),
+                    ]
+                )
+                await asyncio.sleep(0)
+                release_summary.set()
+                outcomes = await asyncio.wait_for(
+                    asyncio.gather(*tasks, return_exceptions=True), timeout=1
+                )
+            finally:
+                release_summary.set()
+                for task in tasks:
+                    task.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+        assert calls == [("K1", "summary"), ("K2", "summary")]
+        assert all(isinstance(outcome, ApplicationDeferred) for outcome in outcomes[:3])
+        assert all(0 < outcome.retry_after <= 120 for outcome in outcomes[:3])
+        assert outcomes[3].status_code == 200
+        assert outcomes[3].text == "healthy application"
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("retry_after", [None, "not a date or delay", "-5"])
+def test_invalid_gateway_retry_after_uses_bounded_retries(retry_after):
+    async def check():
+        calls = []
+
+        async def respond(request):
+            key = request.url.params["keyVal"]
+            calls.append(key)
+            if key == "K1":
+                headers = (
+                    {"Retry-After": retry_after} if retry_after is not None else {}
+                )
+                return httpx.Response(504, headers=headers, text="Server Problem")
+            return httpx.Response(200, text="healthy application")
+
+        source = registry()["tower_hamlets"].model_copy(update={"delay": 0})
+        client = Client(source, asyncio.Lock())
+        await client.http.aclose()
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(respond)
+        ) as client.http:
+            with pytest.raises(httpx.HTTPStatusError):
+                await client.request(
+                    "applicationDetails.do?keyVal=K1&activeTab=summary"
+                )
+            assert (
+                await client.request(
+                    "applicationDetails.do?keyVal=K2&activeTab=summary"
+                )
+            ).text == "healthy application"
+        assert calls == ["K1", "K1", "K1", "K2"]
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    ("status", "url"),
+    [
+        (429, "applicationDetails.do?keyVal=K1&activeTab=summary"),
+        (503, "applicationDetails.do?keyVal=K1&activeTab=summary"),
+        (504, "applicationDetails.do?activeTab=summary"),
+        (504, "search.do?keyVal=K1"),
+    ],
+)
+def test_retry_after_outside_application_gateway_scope_pauses_host(status, url):
+    async def check():
+        calls = 0
+
+        async def respond(request):
+            nonlocal calls
+            calls += 1
+            return httpx.Response(status, headers={"Retry-After": "5"})
+
+        source = registry()["tower_hamlets"].model_copy(update={"delay": 0})
+        client = Client(source, asyncio.Lock())
+        await client.http.aclose()
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(respond)
+        ) as client.http:
+            with pytest.raises(PortalBusy) as error:
+                await client.request(url)
+            assert error.value.retry_after == 5
+            with pytest.raises(PortalBusy):
+                await client.request(
+                    "applicationDetails.do?keyVal=K2&activeTab=summary"
+                )
+        assert calls == 1
 
     asyncio.run(check())

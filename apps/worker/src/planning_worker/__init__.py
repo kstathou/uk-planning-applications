@@ -1,13 +1,14 @@
 import asyncio
 import fcntl
 import logging
+import re
 from collections import defaultdict
 from contextlib import contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from planning_scrapers import load
-from planning_scraping import Client, PortalBusy
+from planning_scraping import ApplicationDeferred, Client, PortalBusy
 from planning_storage import discover, now, publish, record, register
 
 
@@ -29,7 +30,7 @@ def due(db, s):
 
 
 def cooldown_due(db, source_id):
-    return db.execute(
+    until = db.execute(
         """SELECT max(j.due) FROM ops_jobs j
         JOIN native_applications a ON a.id=j.application_id
         JOIN ops_checks c ON c.id=(
@@ -39,6 +40,19 @@ def cooldown_due(db, source_id):
         AND c.error LIKE '%: Portal busy%cooldown scheduled for % seconds'""",
         (source_id, now()),
     ).fetchone()[0]
+    for finished, error in db.execute(
+        """SELECT finished_at,error FROM ops_runs WHERE source_id=?
+        AND error LIKE 'Portal busy (%HTTP %cooldown scheduled for % seconds'""",
+        (source_id,),
+    ):
+        delay = re.search(r"cooldown scheduled for (\d+) seconds$", error)
+        if finished and delay:
+            deadline = (
+                datetime.fromisoformat(finished) + timedelta(seconds=int(delay[1]))
+            ).isoformat()
+            if deadline > now():
+                until = max(until or deadline, deadline)
+    return until
 
 
 async def run(db, adapter, mode="sync", limit=None, scheduled=False):
@@ -72,7 +86,13 @@ async def run(db, adapter, mode="sync", limit=None, scheduled=False):
                 items = await adapter.discover()
                 discover(db, s.id, run_id, items)
             jobs = db.execute(
-                "SELECT a.id,a.external_id,j.failures FROM ops_jobs j JOIN native_applications a ON a.id=j.application_id WHERE a.source_id=? AND (j.due<=? OR ?) ORDER BY j.due,a.id LIMIT ?",
+                """SELECT a.id,a.external_id,j.failures FROM ops_jobs j
+                JOIN native_applications a ON a.id=j.application_id
+                WHERE a.source_id=? AND (j.due<=? OR (? AND NOT EXISTS (
+                    SELECT 1 FROM ops_checks c WHERE c.id=(
+                        SELECT max(id) FROM ops_checks WHERE application_id=a.id
+                    ) AND c.error LIKE '%: Application deferred%retry scheduled for % seconds'
+                ))) ORDER BY j.due,a.id LIMIT ?""",
                 (s.id, now(), mode == "refresh" and not scheduled, limit or -1),
             ).fetchall()
             consecutive_failures = 0
@@ -103,7 +123,7 @@ async def run(db, adapter, mode="sync", limit=None, scheduled=False):
                     host_busy = isinstance(exc, PortalBusy)
                     wait_seconds = (
                         exc.retry_after
-                        if host_busy
+                        if isinstance(exc, (PortalBusy, ApplicationDeferred))
                         else min(3600, 30 * 2 ** min(7, failures - 1))
                     )
                     next_check = now(seconds=wait_seconds)

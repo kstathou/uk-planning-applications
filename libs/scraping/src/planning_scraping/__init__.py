@@ -5,7 +5,7 @@ import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import parse_qs, urljoin, urlsplit
 
 import httpx
 
@@ -18,10 +18,19 @@ class PortalBusy(ValueError):
         )
 
 
+class ApplicationDeferred(ValueError):
+    def __init__(self, retry_after, detail=""):
+        self.retry_after = math.ceil(retry_after)
+        super().__init__(
+            f"Application deferred{detail}, retry scheduled for {self.retry_after} seconds"
+        )
+
+
 class Client:
     def __init__(self, source, lock):
         self.source = source
         self.lock = lock
+        self.application_deadlines = {}
         if not hasattr(lock, "slots"):
             lock.slots = asyncio.Semaphore(
                 getattr(lock, "request_limit", source.request_concurrency)
@@ -55,9 +64,20 @@ class Client:
         for _ in range(6):
             if urlsplit(url)[:2] != urlsplit(base)[:2]:
                 raise ValueError("Unexpected portal origin")
+            application_key = (
+                parse_qs(urlsplit(url).query).get("keyVal", [None])[0]
+                if urlsplit(url).path.endswith("applicationDetails.do")
+                else None
+            )
             for attempt in range(3):
                 try:
                     async with self.slot():
+                        remaining = (
+                            self.application_deadlines.get(application_key, 0)
+                            - time.monotonic()
+                        )
+                        if remaining > 0:
+                            raise ApplicationDeferred(remaining)
                         r = await self.http.request(method, url, **kwargs)
                         if (
                             r.status_code in (429, 503)
@@ -81,8 +101,6 @@ class Client:
                                 except (TypeError, ValueError, OverflowError):
                                     seconds = None
                             retry_after = max(1, seconds) if seconds is not None else 60
-                            self.lock.cooldown_until = time.monotonic() + retry_after
-                            self.lock.due = self.lock.cooldown_until
                             reason = (
                                 f"Retry-After={retry!r}"
                                 if "retry-after" in r.headers
@@ -90,10 +108,23 @@ class Client:
                                 if r.is_error
                                 else "portal error page"
                             )
-                            raise PortalBusy(
-                                retry_after,
-                                f" ({reason}, HTTP {r.status_code} at {url})",
+                            detail = f" ({reason}, HTTP {r.status_code} at {url})"
+                            application_gateway = (
+                                r.status_code in (500, 502, 504)
+                                and application_key is not None
                             )
+                            if application_gateway:
+                                if seconds is not None:
+                                    self.application_deadlines[application_key] = (
+                                        time.monotonic() + retry_after
+                                    )
+                                    raise ApplicationDeferred(retry_after, detail)
+                            else:
+                                self.lock.cooldown_until = (
+                                    time.monotonic() + retry_after
+                                )
+                                self.lock.due = self.lock.cooldown_until
+                                raise PortalBusy(retry_after, detail)
                     if r.status_code in (500, 502, 504) and attempt < 2:
                         self.lock.due = max(
                             self.lock.due,

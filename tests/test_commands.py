@@ -8,7 +8,7 @@ import pytest
 from click.testing import CliRunner
 from planning_cli.main import cli
 from planning_scrapers import load, registry
-from planning_scraping import PortalBusy
+from planning_scraping import ApplicationDeferred, PortalBusy
 from planning_storage import connect, register
 from planning_worker import run
 from test_platform import Portal
@@ -28,6 +28,26 @@ def test_cli(tmp_path):
     with closing(connect(path)) as db:
         assert db.execute("SELECT count(*) FROM ops_authorities").fetchone()[0] == 3
         assert db.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+
+
+def test_discovery_cooldown_survives_empty_runs(tmp_path):
+    from unittest.mock import AsyncMock
+
+    from planning_scraping import PortalBusy
+
+    adapter = load(registry()["tower_hamlets"], Portal())
+    adapter.discover = AsyncMock(side_effect=PortalBusy(120, " (HTTP 503 at search)"))
+    with closing(connect(tmp_path / "planning.sqlite")) as db:
+        with pytest.raises(RuntimeError, match="cooldown scheduled"):
+            asyncio.run(run(db, adapter, "sync"))
+        assert db.execute("SELECT count(*) FROM ops_checks").fetchone()[0] == 0
+        adapter.discover = AsyncMock(side_effect=AssertionError("Unexpected discovery"))
+        adapter.fetch = AsyncMock(side_effect=AssertionError("Unexpected details"))
+        for mode in ("sync", "resume", "refresh", "sync"):
+            with pytest.raises(RuntimeError, match="saved source deadline"):
+                asyncio.run(run(db, adapter, mode))
+        adapter.discover.assert_not_awaited()
+        adapter.fetch.assert_not_awaited()
 
 
 def test_schema_guard(tmp_path):
@@ -266,3 +286,92 @@ def test_old_busy_check_does_not_pause_later_jobs(tmp_path, recovery):
         assert db.execute("SELECT count(*) FROM canonical_current").fetchone()[0] == (
             1 if recovery == "ordinary_failure" else 2
         )
+
+
+@pytest.mark.parametrize("mode", ["resume", "refresh"])
+def test_application_deferral_survives_empty_runs_and_skips_only_that_job(
+    tmp_path, mode
+):
+    path = tmp_path / "planning.sqlite"
+    adapter = load(registry()["tower_hamlets"], Portal())
+    fetch = adapter.fetch
+
+    async def defer_first(key):
+        if key == "K1":
+            raise ApplicationDeferred(120)
+        return await fetch(key)
+
+    adapter.fetch = defer_first
+    with closing(connect(path)) as db:
+        before = datetime.now(UTC)
+        with pytest.raises(RuntimeError, match="K1: Application deferred"):
+            asyncio.run(run(db, adapter, "sync"))
+        after = datetime.now(UTC)
+        deadline = db.execute("SELECT due FROM ops_jobs WHERE failures=1").fetchone()[0]
+        assert (
+            before + timedelta(seconds=120)
+            <= datetime.fromisoformat(deadline)
+            <= after + timedelta(seconds=120)
+        )
+        assert db.execute("SELECT count(*) FROM canonical_current").fetchone()[0] == 1
+        assert db.execute("SELECT count(*) FROM ops_checks").fetchone()[0] == 2
+        for _ in range(2):
+            assert asyncio.run(run(db, adapter, "resume")) == 0
+        if mode == "resume":
+            with db:
+                db.execute(
+                    "UPDATE ops_jobs SET due=? WHERE application_id=("
+                    "SELECT id FROM native_applications WHERE external_id='K2')",
+                    ((datetime.now(UTC) - timedelta(seconds=1)).isoformat(),),
+                )
+
+    fresh = load(registry()["tower_hamlets"], Portal())
+    fresh.fetch = AsyncMock(wraps=fresh.fetch)
+    fresh.discover = AsyncMock(side_effect=AssertionError("Unexpected discovery"))
+    with closing(connect(path)) as db:
+        assert asyncio.run(run(db, fresh, mode)) == 1
+        fresh.fetch.assert_awaited_once_with("K2")
+        fresh.discover.assert_not_awaited()
+        assert db.execute("SELECT count(*) FROM ops_checks").fetchone()[0] == 3
+        assert db.execute("SELECT due FROM ops_jobs WHERE failures=1").fetchone()[
+            0
+        ] == (deadline)
+
+
+@pytest.mark.parametrize("recovery", ["ordinary_failure", "success"])
+def test_old_application_deferral_does_not_block_forced_refresh(tmp_path, recovery):
+    adapter = load(registry()["tower_hamlets"], Portal(missing=True))
+    fetch = adapter.fetch
+
+    async def defer(key):
+        raise ApplicationDeferred(120)
+
+    adapter.fetch = defer
+    with closing(connect(tmp_path / "planning.sqlite")) as db:
+        with pytest.raises(RuntimeError, match="K1: Application deferred"):
+            asyncio.run(run(db, adapter, "sync"))
+        with db:
+            db.execute(
+                "UPDATE ops_jobs SET due=?",
+                ((datetime.now(UTC) - timedelta(seconds=1)).isoformat(),),
+            )
+
+        async def recover(key):
+            if recovery == "ordinary_failure":
+                raise ValueError("Missing details")
+            return await fetch(key)
+
+        adapter.fetch = recover
+        if recovery == "ordinary_failure":
+            with pytest.raises(RuntimeError, match="K1: Missing details"):
+                asyncio.run(run(db, adapter, "resume"))
+        else:
+            assert asyncio.run(run(db, adapter, "resume")) == 1
+        job = db.execute("SELECT due,failures FROM ops_jobs").fetchone()
+        assert datetime.fromisoformat(job["due"]) > datetime.now(UTC)
+        assert job["failures"] == (2 if recovery == "ordinary_failure" else 0)
+        adapter.fetch = AsyncMock(wraps=fetch)
+        assert asyncio.run(run(db, adapter, "refresh")) == 1
+        adapter.fetch.assert_awaited_once_with("K1")
+        assert db.execute("SELECT count(*) FROM ops_checks").fetchone()[0] == 3
+        assert db.execute("SELECT failures FROM ops_jobs").fetchone()[0] == 0
