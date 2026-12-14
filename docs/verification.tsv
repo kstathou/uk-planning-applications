@@ -5,5 +5,6 @@ Separate native and canonical transactions	Keep recoverable observations when ma
 Latest-state comparison	Preserve changes that revert	tests/test_platform.py test_history_replay_and_dashboard
 Guard discovery reconciliation	Never close cases on partial lists	tests/test_platform.py test_failure_and_reconciliation
 Read-only views	Keep the UI independent of scrapers	tests/test_platform.py test_history_replay_and_dashboard
-Tower Hamlets current-list POST and div.comment	Live public pages inspected in browser	Full HTTP crawl pending network access
+Tower Hamlets current-list POST and div.comment	Complete standalone HTTP collection	2026-12-14: 506 complete records, 504 currently listed, zero pending failures; schema, identity, integrity, and replay checks passed
+Independent live sample comparison	Check collected fields against fresh pages with separate parsing	2026-12-14: five applications, 37 pages, zero mismatches across fields, dates, online counts, consultations, and related records
 Local web server	Socket binding blocked here	In-process route tests only

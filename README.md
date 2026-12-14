@@ -30,11 +30,13 @@ uv run planning --db data/demo.sqlite dashboard
 
 | Source | Default | Discovery | Verification |
 | --- | --- | --- | --- |
-| [Tower Hamlets](https://development.towerhamlets.gov.uk/online-applications/search.do?action=currentList) | Enabled | Idox current list | Live page structure inspected, offline integration tested |
+| [Tower Hamlets](https://development.towerhamlets.gov.uk/online-applications/search.do?action=currentList) | Enabled | Idox current list | Full live crawl and five independent sample comparisons passed on 14 December 2026 |
 | [Camden](https://opendata.camden.gov.uk/resource/2eiu-s2cw.json) | Opt-in | Socrata open and unknown cases plus recent validations and decisions | Synthetic API responses |
 | [Leeds](https://publicaccess.leeds.gov.uk/online-applications/) | Opt-in | Shared Idox adapter | Shared fixtures only, site-specific behaviour unverified |
 
-No adapter has completed a full live run on this branch. A missing application stays in history and gets an immediate refresh after a complete discovery. Current-list scans can miss cases opened and closed between scans. The initial release has no historical bulk backfill.
+The Tower Hamlets run collected 506 complete application records through the standalone Python scraper. The final discovery contained 504 current applications; two previously listed cases remain in history. All saved records passed schema, identity, database integrity, and native-to-canonical replay checks, with no outstanding scrape failures. Five samples matched 37 fresh portal pages using separate parsing logic, including online comment counts, consultation rows, dates, and related records.
+
+A missing application stays in history and gets an immediate refresh after a complete discovery. Current-list scans can miss cases opened and closed between scans. The initial release has no historical bulk backfill.
 
 Tower Hamlets publishes online submission counts separately from consultee activity. Email submissions are outside the online count. A null count means unknown, while zero means an observed zero. Public comment text is retained only when exposed on public comment pages. No documents or maps are fetched.
 
